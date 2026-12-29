@@ -57,20 +57,39 @@ jobs:
             FAIL=1
           fi
 
-          if ! MODRINTH_JSON=$(curl -sf -H "Authorization: $MODRINTH_TOKEN" "https://api.modrinth.com/v2/project/$MODRINTH_PROJECT_ID/version"); then
-            echo "::error::Could not check Modrinth - set MODRINTH_TOKEN and MODRINTH_PROJECT_ID, and make sure the project exists."
+          if [ -z "$MODRINTH_TOKEN" ] || [ -z "$MODRINTH_PROJECT_ID" ]; then
+            echo "::error::MODRINTH_TOKEN and/or MODRINTH_PROJECT_ID secret is not set (or empty)."
             FAIL=1
-          elif echo "$MODRINTH_JSON" | jq -e --arg v "$VERSION" 'any(.[]; .version_number == $v)' > /dev/null; then
-            echo "::error::Modrinth project already has version '$VERSION'."
-            FAIL=1
+          else
+            MODRINTH_HTTP=$(curl -s -o modrinth_versions.json -w "%{http_code}" -H "Authorization: $MODRINTH_TOKEN" "https://api.modrinth.com/v2/project/$MODRINTH_PROJECT_ID/version")
+            if [ "$MODRINTH_HTTP" = "200" ]; then
+              if jq -e --arg v "$VERSION" 'any(.[]; .version_number == $v)' < modrinth_versions.json > /dev/null; then
+                echo "::error::Modrinth project already has version '$VERSION'."
+                FAIL=1
+              fi
+            elif [ "$MODRINTH_HTTP" = "401" ] || [ "$MODRINTH_HTTP" = "403" ]; then
+              echo "::error::Modrinth rejected MODRINTH_TOKEN (HTTP $MODRINTH_HTTP) - re-check the token value in the repo secrets."
+              FAIL=1
+            else
+              echo "::error::Modrinth returned HTTP $MODRINTH_HTTP for MODRINTH_PROJECT_ID - check the value in the repo secrets and make sure the project exists and is public (HTTP 404 means no such project ID/slug)."
+              FAIL=1
+            fi
           fi
 
-          if ! HANGAR_JSON=$(curl -sf "https://hangar.papermc.io/api/v1/projects/$HANGAR_SLUG/versions"); then
-            echo "::error::Could not check Hangar - set HANGAR_SLUG, and make sure the project exists and is public."
+          if [ -z "$HANGAR_SLUG" ]; then
+            echo "::error::HANGAR_SLUG secret is not set (or empty)."
             FAIL=1
-          elif echo "$HANGAR_JSON" | jq -e --arg v "$VERSION" 'any(.result[]; .name == $v)' > /dev/null; then
-            echo "::error::Hangar project already has version '$VERSION'."
-            FAIL=1
+          else
+            HANGAR_HTTP=$(curl -s -o hangar_versions.json -w "%{http_code}" "https://hangar.papermc.io/api/v1/projects/$HANGAR_SLUG/versions")
+            if [ "$HANGAR_HTTP" = "200" ]; then
+              if jq -e --arg v "$VERSION" 'any(.result[]; .name == $v)' < hangar_versions.json > /dev/null; then
+                echo "::error::Hangar project already has version '$VERSION'."
+                FAIL=1
+              fi
+            else
+              echo "::error::Hangar returned HTTP $HANGAR_HTTP for HANGAR_SLUG - check the value in the repo secrets and make sure the project exists and is public."
+              FAIL=1
+            fi
           fi
 
           if [ "$FAIL" -ne 0 ]; then
