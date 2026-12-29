@@ -2,6 +2,11 @@ name: Publish
 
 on:
   workflow_dispatch:
+    inputs:
+      skip-modrinth:
+        description: 'Skip the Modrinth pre-flight check and publish step (e.g. project awaiting review) - upload the jar to Modrinth manually instead'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -13,6 +18,8 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    env:
+      SKIP_MODRINTH: ${{ inputs.skip-modrinth }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -57,7 +64,9 @@ jobs:
             FAIL=1
           fi
 
-          if [ -z "$MODRINTH_TOKEN" ] || [ -z "$MODRINTH_PROJECT_ID" ]; then
+          if [ "$SKIP_MODRINTH" = "true" ]; then
+            echo "skip-modrinth input is set - not checking Modrinth (the jar will be uploaded there manually)."
+          elif [ -z "$MODRINTH_TOKEN" ] || [ -z "$MODRINTH_PROJECT_ID" ]; then
             echo "::error::MODRINTH_TOKEN and/or MODRINTH_PROJECT_ID secret is not set (or empty)."
             FAIL=1
           else
@@ -95,7 +104,11 @@ jobs:
           if [ "$FAIL" -ne 0 ]; then
             exit 1
           fi
-          echo "Version '$VERSION' is free on GitHub, Modrinth and Hangar."
+          if [ "$SKIP_MODRINTH" = "true" ]; then
+            echo "Version '$VERSION' is free on GitHub and Hangar (Modrinth check skipped - upload manually)."
+          else
+            echo "Version '$VERSION' is free on GitHub, Modrinth and Hangar."
+          fi
 
       - name: Generate changelog
         id: changelog
@@ -138,6 +151,7 @@ jobs:
           echo "Versions match: $JAR_VERSION"
 
       - name: Publish to Modrinth
+        if: env.SKIP_MODRINTH != 'true'
         uses: cloudnode-pro/modrinth-publish@v2
         with:
           token: ${{ secrets.MODRINTH_TOKEN }}
