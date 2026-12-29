@@ -24,25 +24,38 @@ public final class PatchRunner {
         this.state = new PatchState(plugin.getDataFolder().toPath());
     }
 
-    public enum Result {UP_TO_DATE, INSTALLED_FIRST_RUN, STAGED_RESTART_REQUIRED, ALLOWLIST_BLOCKED, FAILED}
+    public enum Result {UP_TO_DATE, ACTION_REQUIRED, INSTALLED_FIRST_RUN, STAGED_RESTART_REQUIRED, ALLOWLIST_BLOCKED, FAILED}
 
     /**
-     * Runs the full check -> download -> patch -> install flow. Safe to call
-     * from onEnable(). Re-patches whenever EITHER the upstream GeyserRecipeFix
-     * version or GeyserRecipeFixPatcher's own version (i.e. its patch logic)
-     * has changed since the last successful patch - so upgrading this plugin
-     * always re-applies the current patches, even if upstream hasn't moved.
+     * Runs the check -> (optionally) download -> patch -> install flow.
+     *
+     * Modrinth's rules require informed consent from the user before ANY
+     * file download, including project updates, so this method never
+     * downloads anything unless {@code allowDownload} is true - which the
+     * plugin only passes after an admin with geyserrecipefixpatcher.admin
+     * has explicitly run /grfpatcher update. With allowDownload=false the
+     * run is metadata-only: it queries Modrinth, reports what is missing or
+     * out of date and which command would approve the download, then returns
+     * {@link Result#ACTION_REQUIRED}.
+     *
+     * Re-patches whenever EITHER the upstream GeyserRecipeFix version or
+     * GeyserRecipeFixPatcher's own version (i.e. its patch logic) has changed
+     * since the last successful patch - so upgrading this plugin always
+     * re-applies the current patches, even if upstream hasn't moved.
      */
-    public Result run(Consumer<String> log) {
+    public Result run(Consumer<String> log, boolean allowDownload) {
         FileConfiguration cfg = plugin.getConfig();
         String projectSlug = cfg.getString("modrinth-project", "geyser-recipe-fix");
         List<String> allowlist = cfg.getStringList("allowed-versions");
-        boolean autoUpdate = cfg.getBoolean("auto-update", true);
 
         try {
             String installed = state.installedVersion();
             String installedPatcherVersion = state.installedPatcherVersion();
             String currentPatcherVersion = plugin.getPluginMeta().getVersion();
+
+            Path pluginsDir = plugin.getDataFolder().toPath().getParent();
+            Path installedJar = pluginsDir.resolve("GeyserRecipeFix.jar");
+            boolean jarMissing = !Files.exists(installedJar);
 
             ModrinthClient.ReleaseInfo latest = modrinth.fetchLatest(projectSlug);
             log.accept("Latest upstream release on Modrinth: " + latest.versionNumber() + " (" + latest.fileName() + ")");
@@ -50,34 +63,45 @@ public final class PatchRunner {
             boolean upstreamChanged = !latest.versionNumber().equals(installed);
             boolean patcherChanged = !currentPatcherVersion.equals(installedPatcherVersion);
 
-            if (!upstreamChanged && !patcherChanged) {
+            if (!upstreamChanged && !patcherChanged && !jarMissing) {
                 log.accept("Already up to date (GeyserRecipeFix v" + installed + ", patched by GeyserRecipeFixPatcher v"
                         + installedPatcherVersion + "). Nothing to do.");
                 return Result.UP_TO_DATE;
             }
 
             ModrinthClient.ReleaseInfo target;
-            if (upstreamChanged && installed != null && !autoUpdate) {
-                // Don't move to the new upstream version - but if we're only
-                // here because the patcher itself changed, re-patch whatever
-                // version is already pinned instead of doing nothing.
-                if (!patcherChanged) {
-                    log.accept("A newer upstream version (" + latest.versionNumber() + ") is available but auto-update "
-                            + "is off - not updating.");
-                    return Result.UP_TO_DATE;
-                }
-                log.accept("GeyserRecipeFixPatcher was updated (v" + installedPatcherVersion + " -> v" + currentPatcherVersion
-                        + ") - re-patching the currently pinned GeyserRecipeFix v" + installed
-                        + " (auto-update is off, so not moving to v" + latest.versionNumber() + ").");
+            if (jarMissing && installed != null && !upstreamChanged) {
+                // The jar was removed out from under us (state still says a
+                // version is installed) - re-fetch the pinned version rather
+                // than silently moving to latest.
+                log.accept("plugins/GeyserRecipeFix.jar is missing from the plugins folder (state says v"
+                        + installed + " was installed) - it needs to be (re)installed.");
+                target = modrinth.fetchByVersionNumber(projectSlug, installed)
+                        .orElseThrow(() -> new IOException(
+                                "v" + installed + " is no longer listed on Modrinth, so it can't be re-installed. "
+                                + "Clear allowed-versions in config.yml (or add a currently-listed version), "
+                                + "then run /grfpatcher update to install the latest version instead."));
+            } else if (installed != null && !upstreamChanged && patcherChanged) {
+                // Same upstream version, but our own patch logic moved -
+                // re-patch the version that's already pinned instead of
+                // moving to latest (which hasn't changed anyway).
+                log.accept("GeyserRecipeFixPatcher was updated (v" + installedPatcherVersion + " -> v"
+                        + currentPatcherVersion + ") - v" + installed
+                        + " needs re-patching with the current patch logic.");
                 target = modrinth.fetchByVersionNumber(projectSlug, installed)
                         .orElseThrow(() -> new IOException(
                                 "v" + installed + " is no longer listed on Modrinth, so it can't be re-patched. "
-                                + "Turn on auto-update, or add a currently-listed version to allowed-versions."));
+                                + "Run /grfpatcher update to install the latest version instead, or add a "
+                                + "currently-listed version to allowed-versions."));
             } else {
                 target = latest;
-                if (patcherChanged && !upstreamChanged) {
-                    log.accept("GeyserRecipeFixPatcher was updated (v" + installedPatcherVersion + " -> v"
-                            + currentPatcherVersion + ") - re-patching v" + installed + " with the current patch logic.");
+                if (installed == null) {
+                    log.accept("GeyserRecipeFix is not installed yet.");
+                } else if (jarMissing) {
+                    log.accept("plugins/GeyserRecipeFix.jar is missing, and v" + latest.versionNumber()
+                            + " is the latest available (state last recorded v" + installed + ").");
+                } else {
+                    log.accept("GeyserRecipeFix v" + target.versionNumber() + " is available (installed: v" + installed + ").");
                 }
             }
 
@@ -87,18 +111,28 @@ public final class PatchRunner {
                 return Result.ALLOWLIST_BLOCKED;
             }
 
+            if (!allowDownload) {
+                // Modrinth's rules: every file download needs the user's
+                // informed consent first. This branch is metadata-only by
+                // design - report exactly what a download would fetch and
+                // which command constitutes approval, then stop.
+                log.accept("Nothing was downloaded: Modrinth's rules require your informed consent before this "
+                        + "plugin downloads any file. To download v" + target.versionNumber() + " (" + target.fileName()
+                        + ") from Modrinth, apply the patches and install it, run: /grfpatcher update");
+                return Result.ACTION_REQUIRED;
+            }
+
             Path work = plugin.getDataFolder().toPath().resolve("work");
             Files.createDirectories(work);
             Path downloaded = work.resolve(target.fileName());
-            log.accept("Downloading official build from Modrinth...");
+            log.accept("Downloading " + target.fileName() + " (GeyserRecipeFix v" + target.versionNumber()
+                    + ") from Modrinth...");
             modrinth.download(target.downloadUrl(), downloaded);
 
-            Path pluginsDir = plugin.getDataFolder().toPath().getParent();
-            Path targetJar = pluginsDir.resolve("GeyserRecipeFix.jar");
-            boolean firstInstall = !Files.exists(targetJar);
+            boolean firstInstall = !Files.exists(installedJar);
 
             log.accept("Applying local patches...");
-            jarPatcher.patch(downloaded, targetJar, getClass().getClassLoader());
+            jarPatcher.patch(downloaded, installedJar, getClass().getClassLoader());
             if (jarPatcher.lastCompatRewrites() > 0) {
                 log.accept("Redirected " + jarPatcher.lastCompatRewrites()
                         + " Paper-specific call(s) that newer Paper versions removed or locked down.");

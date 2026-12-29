@@ -26,6 +26,12 @@ public final class GeyserRecipeFixPatcherPlugin extends JavaPlugin implements Li
     @Override
     public void onEnable() {
         saveDefaultConfig();
+        if (getConfig().contains("auto-update")) {
+            getLogger().info("Note: the 'auto-update' config option has been removed. To comply with Modrinth's "
+                    + "rules, which require informed consent before any file download (including project updates), "
+                    + "this plugin no longer downloads anything automatically. Startup checks are metadata-only; "
+                    + "run /grfpatcher update to explicitly approve a download.");
+        }
         try {
             runner = new PatchRunner(this);
         } catch (Exception e) {
@@ -36,21 +42,30 @@ public final class GeyserRecipeFixPatcherPlugin extends JavaPlugin implements Li
         getServer().getPluginManager().registerEvents(this, this);
 
         if (getConfig().getBoolean("check-on-startup", true)) {
+            // Metadata-only check - this NEVER downloads anything (Modrinth's
+            // rules require informed consent first); it only reports what is
+            // missing/out of date and which command would approve a download.
             // Network I/O - keep it off the main thread so it never delays
             // server startup or trips the watchdog. The legacy
             // BukkitScheduler.runTaskAsynchronously(...) throws
             // UnsupportedOperationException on Folia by design, so we use
             // Paper's unified AsyncScheduler instead - it works the same
             // way on plain Paper too.
-            getServer().getAsyncScheduler().runNow(this, task -> runAndReport(msg -> getLogger().info(msg)));
+            getServer().getAsyncScheduler().runNow(this, task -> runAndReport(msg -> getLogger().info(msg), false));
         } else {
-            getLogger().info("check-on-startup is disabled in config.yml. Use /grfpatcher update to run manually.");
+            getLogger().info("check-on-startup is disabled in config.yml. Use /grfpatcher check to check "
+                    + "(never downloads), or /grfpatcher update to check and download with your explicit approval.");
         }
     }
 
-    /** Runs a patch check, logging a loud warning (and arming the join reminder) if a restart is now needed. */
-    private void runAndReport(java.util.function.Consumer<String> log) {
-        PatchRunner.Result result = runner.run(log);
+    /**
+     * Runs a patch check, logging a loud warning (and arming the join reminder)
+     * if a restart is now needed. {@code allowDownload} must only ever be true
+     * for runs an admin explicitly triggered with /grfpatcher update - that
+     * command is their informed consent under Modrinth's download rules.
+     */
+    private void runAndReport(java.util.function.Consumer<String> log, boolean allowDownload) {
+        PatchRunner.Result result = runner.run(log, allowDownload);
         if (result == PatchRunner.Result.INSTALLED_FIRST_RUN || result == PatchRunner.Result.STAGED_RESTART_REQUIRED) {
             restartRequired = true;
             getLogger().warning("=====================================================================");
@@ -88,11 +103,22 @@ public final class GeyserRecipeFixPatcherPlugin extends JavaPlugin implements Li
                         + "; running v" + getPluginMeta().getVersion() + ")"
                         + (restartRequired ? " - restart pending!" : ""));
             }
-            case "check", "update" -> {
-                sender.sendMessage("Checking Modrinth for the latest GeyserRecipeFix build...");
-                getServer().getAsyncScheduler().runNow(this, task -> runAndReport(sender::sendMessage));
+            case "check" -> {
+                sender.sendMessage("Checking Modrinth for the latest GeyserRecipeFix build "
+                        + "(metadata only - nothing is downloaded)...");
+                getServer().getAsyncScheduler().runNow(this, task -> runAndReport(sender::sendMessage, false));
             }
-            default -> sender.sendMessage("Usage: /grfpatcher <status|update>");
+            case "update" -> {
+                // This command IS the informed consent Modrinth's rules
+                // require before any file download: an admin with the
+                // geyserrecipefixpatcher.admin permission is explicitly
+                // asking for the download to happen, and the run reports
+                // exactly which version/file it is fetching.
+                sender.sendMessage("Checking Modrinth and downloading/applying patches if needed "
+                        + "(this command is your explicit approval to download)...");
+                getServer().getAsyncScheduler().runNow(this, task -> runAndReport(sender::sendMessage, true));
+            }
+            default -> sender.sendMessage("Usage: /grfpatcher <status|check|update>");
         }
         return true;
     }

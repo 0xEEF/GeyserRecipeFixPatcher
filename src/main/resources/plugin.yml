@@ -5,11 +5,13 @@ api-version: '26.1'
 folia-supported: true
 author: you
 description: >
-  Downloads the latest official GeyserRecipeFix build from Modrinth and
-  applies a small set of local bytecode patches (Folia support) before
-  installing it as plugins/GeyserRecipeFix.jar. Does not bundle, vendor,
-  or redistribute any of the original plugin's code.
+  Installs the official GeyserRecipeFix build from Modrinth with a small set
+  of local bytecode patches (Folia support) applied. Never downloads anything
+  automatically - per Modrinth's rules every file download needs informed
+  consent, so startup checks are metadata-only and /grfpatcher update is the
+  explicit approval that triggers a download. Does not bundle, vendor, or
+  redistribute any of the original plugin's code.
 commands:
   grfpatcher:
     description: Manage the GeyserRecipeFix patcher
-    usage: /grfpatcher <check|update|status>
+    usage: /grfpatcher <status|check|update>

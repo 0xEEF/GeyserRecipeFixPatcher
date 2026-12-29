@@ -56,7 +56,7 @@ public final class FoliaAnvilBridge {
      * region thread on Folia, the main thread on Paper): on the next tick if
      * {@code delayTicks} is 0 or less, otherwise after that many ticks. If
      * the player has been removed before it runs, the task is silently
-     * dropped. Also used by AnvilRenameFix.
+     * dropped.
      */
     public static void runOnPlayerThread(Player player, long delayTicks, Runnable task) {
         Plugin plugin = (Plugin) Geyser_Recipe_Fix.instance;

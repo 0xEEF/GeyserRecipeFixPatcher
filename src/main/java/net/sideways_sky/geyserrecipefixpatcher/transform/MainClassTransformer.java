@@ -5,17 +5,20 @@ import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 
 /**
- * Applies two small, targeted edits to Geyser_Recipe_Fix.class:
+ * Applies one small, targeted edit to Geyser_Recipe_Fix.class, and detects
+ * one structure that means the jar is too old for this patcher:
  *
- * 1. The static {@code openMenus} map is allocated as a plain HashMap in
- *    the class's static initializer. We rewrite that single allocation to
- *    ConcurrentHashMap instead. Every other reference to the field uses the
- *    declared type {@code java.util.Map}, so this is invisible to every
- *    other class in the jar - no caller needs to change.
- *
- * 2. Right after {@code logger = getLogger();} inside {@code onEnable()},
+ * 1. Right after {@code logger = getLogger();} inside {@code onEnable()},
  *    we insert one call to our own injected
  *    {@code FoliaRuntimeSupport.onEnable()} helper.
+ *
+ * 2. Geyser Recipe Fix 1.6 and newer allocate the {@code openMenus} map as
+ *    a {@code ConcurrentHashMap} in the static initializer. Older builds
+ *    allocate a plain {@code HashMap}, which is not safe to touch from
+ *    multiple region threads on Folia. We used to swap that allocation
+ *    ourselves; 1.6 fixed it upstream, so we no longer patch it - we only
+ *    detect it, so JarPatcher can refuse to install a pre-1.6 build instead
+ *    of silently leaving an unsafe map in place.
  *
  * Nothing else in the class is touched; every other method's bytecode
  * passes through unchanged.
@@ -23,10 +26,9 @@ import org.objectweb.asm.Opcodes;
 public final class MainClassTransformer extends ClassVisitor {
 
     private static final String HASHMAP = "java/util/HashMap";
-    private static final String CONCURRENT_HASHMAP = "java/util/concurrent/ConcurrentHashMap";
     private static final String HELPER_OWNER = "net/sideways_sky/geyserrecipefix/FoliaRuntimeSupport";
 
-    private HashMapToConcurrentHashMap hashMapVisitor;
+    private PlainHashMapDetector hashMapDetector;
     private LoggerAssignmentHook loggerHookVisitor;
 
     public MainClassTransformer(ClassVisitor cv) {
@@ -38,8 +40,8 @@ public final class MainClassTransformer extends ClassVisitor {
         MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
 
         if ("<clinit>".equals(name)) {
-            hashMapVisitor = new HashMapToConcurrentHashMap(mv);
-            return hashMapVisitor;
+            hashMapDetector = new PlainHashMapDetector(mv);
+            return hashMapDetector;
         }
         if ("onEnable".equals(name) && "()V".equals(descriptor)) {
             loggerHookVisitor = new LoggerAssignmentHook(mv);
@@ -48,9 +50,14 @@ public final class MainClassTransformer extends ClassVisitor {
         return mv;
     }
 
-    /** True only if the expected `new HashMap()` allocation was actually found and swapped. */
-    public boolean appliedHashMapSwap() {
-        return hashMapVisitor != null && hashMapVisitor.applied;
+    /**
+     * True if the static initializer still allocates a plain {@code HashMap}
+     * for {@code openMenus} - i.e. this is a Geyser Recipe Fix build older
+     * than 1.6, which fixed that upstream. JarPatcher turns this into a
+     * hard failure rather than installing the jar.
+     */
+    public boolean foundPlainHashMap() {
+        return hashMapDetector != null && hashMapDetector.found;
     }
 
     /** True only if the `logger = getLogger();` assignment was actually found and hooked. */
@@ -58,31 +65,20 @@ public final class MainClassTransformer extends ClassVisitor {
         return loggerHookVisitor != null && loggerHookVisitor.applied;
     }
 
-    /** Swaps `new HashMap()` for `new ConcurrentHashMap()` wherever it appears in <clinit>. */
-    private static final class HashMapToConcurrentHashMap extends MethodVisitor {
-        boolean applied = false;
+    /** Detects (without changing) a `new HashMap()` allocation in <clinit>. */
+    private static final class PlainHashMapDetector extends MethodVisitor {
+        boolean found = false;
 
-        HashMapToConcurrentHashMap(MethodVisitor mv) {
+        PlainHashMapDetector(MethodVisitor mv) {
             super(Opcodes.ASM9, mv);
         }
 
         @Override
         public void visitTypeInsn(int opcode, String type) {
             if (opcode == Opcodes.NEW && HASHMAP.equals(type)) {
-                super.visitTypeInsn(opcode, CONCURRENT_HASHMAP);
-            } else {
-                super.visitTypeInsn(opcode, type);
+                found = true;
             }
-        }
-
-        @Override
-        public void visitMethodInsn(int opcode, String owner, String name, String descriptor, boolean isInterface) {
-            if (opcode == Opcodes.INVOKESPECIAL && HASHMAP.equals(owner) && "<init>".equals(name) && "()V".equals(descriptor)) {
-                super.visitMethodInsn(opcode, CONCURRENT_HASHMAP, name, descriptor, isInterface);
-                applied = true;
-            } else {
-                super.visitMethodInsn(opcode, owner, name, descriptor, isInterface);
-            }
+            super.visitTypeInsn(opcode, type);
         }
     }
 

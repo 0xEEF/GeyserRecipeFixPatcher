@@ -45,9 +45,9 @@ public final class ModrinthClient {
 
     /**
      * Looks up one specific, already-known version by its version_number -
-     * used to re-patch a version we already have pinned (e.g. auto-update is
-     * off, but GeyserRecipeFixPatcher's own logic changed and needs to be
-     * re-applied) without moving to whatever is currently latest.
+     * used to re-patch a version we already have pinned (e.g.
+     * GeyserRecipeFixPatcher's own logic changed and needs to be re-applied)
+     * without moving to whatever is currently latest.
      */
     public Optional<ReleaseInfo> fetchByVersionNumber(String projectSlug, String versionNumber)
             throws IOException, InterruptedException {

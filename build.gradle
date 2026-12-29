@@ -10,7 +10,7 @@ plugins {
 }
 
 group = 'net.sideways_sky.geyserrecipefixpatcher'
-version = '1.1.1'
+version = '1.3.0'
 
 repositories {
     mavenCentral()
@@ -23,10 +23,18 @@ dependencies {
     // alongside one (avoids two copies of the Bukkit API on the classpath).
     //
     // 26.x uses "<minecraft version>.build.<n>" dev bundle versions (before
-    // 26.1 it was "1.21.x-R0.1-SNAPSHOT"). "26.3.build.+" tracks the newest
-    // 26.3 build; Folia runs the same Mojang-mapped names, so a Paper bundle
-    // is the right thing to compile against for both.
-    compileOnly paperweight.paperDevBundle("26.3.build.+")
+    // 26.1 it was "1.21.x-R0.1-SNAPSHOT"). Folia runs the same Mojang-mapped
+    // names, so a Paper bundle is the right thing to compile against for both.
+    //
+    // The default is the OLDEST server line this plugin supports (26.1.x
+    // stable), so nothing shipped can reference an API newer than 26.1.
+    // Compatibility with each newer line is verified by recompiling the
+    // same sources against its dev bundle, e.g.:
+    //   ./gradlew compileJava -PpaperBundle=26.2.build.+
+    //   ./gradlew compileJava -PpaperBundle=26.3.build.+
+    //   ./gradlew compileJava -PpaperBundle=26.4.1.build.+
+    def paperBundleVersion = (findProperty('paperBundle') ?: '26.1.2.build.+').toString()
+    compileOnly paperweight.paperDevBundle(paperBundleVersion)
 
     // 9.9+ so a future upstream jar built for a newer Java than 21 can
     // still be read (older ASM rejects class files newer than it knows).
@@ -49,9 +57,9 @@ tasks.withType(JavaCompile).configureEach {
     options.release.set(targetJavaVersion)
 }
 
-// FoliaRuntimeSupport/FoliaAnvilBridge/AnvilRenameFix (the classes we splice
+// FoliaRuntimeSupport/FoliaAnvilBridge/PaperCompat (the classes we splice
 // into the downloaded jar) AND their compile-only stand-ins for the real
-// GeyserRecipeFix/PaperEvents/AnvilSim classes (see PATCHES.md) all live as
+// GeyserRecipeFix/PaperEvents classes (see PATCHES.md) all live as
 // ordinary members of the `main` source set - that's the only way found to
 // get paperweight's Mojang-mapped NMS classpath applied to them reliably; a
 // separate custom source set doesn't reliably pick it up even when the dev
@@ -71,7 +79,6 @@ tasks.register('bundleInjectedClasses', Copy) {
     into layout.buildDirectory.dir('resources/main/injected')
     include 'net/sideways_sky/geyserrecipefix/FoliaRuntimeSupport.class'
     include 'net/sideways_sky/geyserrecipefix/events/FoliaAnvilBridge.class'
-    include 'net/sideways_sky/geyserrecipefix/inventories/AnvilRenameFix.class'
     include 'net/sideways_sky/geyserrecipefix/PaperCompat.class'
 
     // Guard: every injected class must be exactly ONE .class file. A nested,

@@ -9,19 +9,27 @@ original plugin's code.
 
 I am a random dev, and you should really not trust random stuff you find on the Internet. Take a look at the source code which is only a few hundred lines long. (click on the GitHub "view source" link on the side). And if you prefer, compile the project yourself with `gradle clean shadowJar` (requires a Java 25 JDK and Gradle).
 
-## What it actually does, on your own server, every boot
+## What it actually does, on your own server
 
-1. Asks **Modrinth** (the author's own official distribution channel) for
-   the latest published build of Geyser Recipe Fix, and downloads it fresh.
-2. Applies a small set of targeted bytecode edits directly to the two class
-   files that need them (see `PATCHES.md` for the exact list). These edits
-   never reproduce the original author's method bodies - they swap two
-   collection allocations for thread-safe equivalents, and redirect two call
-   sites to a couple of small helper classes that ship with **this** plugin.
-3. Writes the result to `plugins/GeyserRecipeFix.jar` and asks you to
+1. On startup (or whenever you run `/grfpatcher check`), asks **Modrinth**
+   (the author's own official distribution channel) what the latest published
+   build of Geyser Recipe Fix is. This is a **metadata query only - it never
+   downloads a file**, and it tells you in the console if something is missing
+   or out of date, plus the exact command that would approve fetching it.
+2. When you run `/grfpatcher update` - your explicit, informed consent - it
+   downloads the official build fresh from Modrinth. This is deliberate:
+   Modrinth's rules state *"Ensure that all file downloads, including project
+   updates, require informed consent from the user before being initiated"*,
+   so nothing is ever fetched automatically, not even with an `auto-update`
+   option (the old one was removed).
+3. Applies a small set of targeted bytecode edits directly to the class files
+   that need them (see `PATCHES.md` for the exact list). These edits never
+   reproduce the original author's method bodies - they replace one
+   scheduler-unsafe method with a Folia-safe equivalent shipped with **this**
+   plugin, widen one field's access, swap one collection allocation for a
+   thread-safe equivalent, and redirect one call site to a small helper class.
+4. Writes the result to `plugins/GeyserRecipeFix.jar` and asks you to
    restart the server once, exactly like installing a normal plugin update.
-4. Repeats this on every startup, so you always end up running the latest
-   upstream release with the same patches applied.
 
 **This repository never contains, bundles, or distributes any of
 `Geyser Recipe Fix`'s code.** The only copy of that code that ever exists is
@@ -53,23 +61,35 @@ diff) would be the cleanest outcome for everyone.
    `build/libs/GeyserRecipeFixPatcher-<version>.jar` into your `plugins/`
    folder. (Do **not** manually download/place GeyserRecipeFix.jar
    yourself - this plugin manages that file.)
-3. Start the server once. GeyserRecipeFixPatcher will download, patch, and
-   install `plugins/GeyserRecipeFix.jar`, then tell you to restart.
-4. Restart. Geyser Recipe Fix now runs, patched, as a normal plugin -
-   GeyserRecipeFixPatcher doesn't need to do anything else until a new
-   upstream release appears.
+3. Start the server once. GeyserRecipeFixPatcher will check Modrinth
+   (metadata only - no download) and log that GeyserRecipeFix is missing.
+4. Run `/grfpatcher update` to approve the download. It downloads, patches,
+   and installs `plugins/GeyserRecipeFix.jar`, then tells you to restart.
+5. Restart. Geyser Recipe Fix now runs, patched, as a normal plugin -
+   GeyserRecipeFixPatcher doesn't need to do anything else until you choose
+   to update (startup checks will tell you when a new upstream release
+   appears; they never download anything by themselves).
 
 ### Config (`plugins/GeyserRecipeFixPatcher/config.yml`)
 
-- `allowed-versions`: leave empty to always track Modrinth's latest, or list
-  specific version numbers you've verified, so nothing changes unexpectedly.
-- `auto-update`: turn off if you want to review new versions manually via
-  `/grfpatcher update` before they're installed.
+- `allowed-versions`: leave empty to install Modrinth's latest whenever you
+  run `/grfpatcher update`, or list specific version numbers you've verified,
+  so nothing changes unexpectedly.
+- `check-on-startup`: query Modrinth on every server start and log what (if
+  anything) is waiting for a `/grfpatcher update`. Metadata only - no files
+  are ever downloaded automatically.
+- (The old `auto-update` option was **removed** in 1.3.0: blanket automatic
+  downloads don't satisfy Modrinth's informed-consent rule. If your config
+  still has the key, the plugin logs a note about it on startup.)
 
 ### Commands
 
 - `/grfpatcher status` - shows the currently installed upstream version.
-- `/grfpatcher update` - checks Modrinth and re-patches immediately.
+- `/grfpatcher check` - queries Modrinth and reports what's available or
+  missing. **Downloads nothing.**
+- `/grfpatcher update` - queries Modrinth, then downloads the target build,
+  applies the patches, and installs it. Running this command as an admin is
+  the explicit consent Modrinth's rules require before any download.
 
 Permission: `geyserrecipefixpatcher.admin` (defaults to ops).
 
@@ -77,9 +97,10 @@ Permission: `geyserrecipefixpatcher.admin` (defaults to ops).
 
 Every patch run checks that each edit it made actually matched something in
 the downloaded jar (see `JarPatcher.UnsupportedUpstreamVersionException`).
-If upstream ever changes the structure these patches target, the run fails
-loudly in the console/log instead of silently installing a broken jar -
-watch for a GeyserRecipeFixPatcher update in that case.
+If upstream ever changes the structure these patches target - or serves a
+build older than 1.6 - the run fails loudly in the console/log instead of
+silently installing a broken jar - watch for a GeyserRecipeFixPatcher update
+in that case.
 
 ## Building from source
 
@@ -97,11 +118,23 @@ The output is `build/libs/GeyserRecipeFixPatcher-<version>.jar`.
 
 ### Supported versions
 
-Built against and verified for **Paper and Folia 26.3** (Minecraft 26.3,
-Java 25). `plugin.yml` declares `api-version: '26.1'`, and the NMS calls used
-are checked against the 26.3 server source, so it is also expected to load on
-26.1.x/26.2 - but only 26.3 is what the current build is aimed at. PacketEvents
-and Geyser must of course be builds that support the same Minecraft version.
+Targets **Geyser Recipe Fix 1.6+** and supports **Paper and Folia 26.1
+through 26.4** (Java 25). The build compiles against the oldest supported
+line (26.1.2 dev bundle) so nothing shipped can reference a newer API, and
+the same sources are recompiled against the 26.2, 26.3 and 26.4 dev bundles
+as a compatibility check (see `PATCHES.md` for the exact commands).
+`plugin.yml` declares `api-version: '26.1'` and `folia-supported: true`.
+PacketEvents and Geyser must of course be builds that support the same
+Minecraft version.
+
+Geyser Recipe Fix **1.6 fixed some of the issues this patcher used to
+patch itself** (thread-safe menu tracking, and the anvil custom-name reset,
+upstream issue #19), so those patches were removed - the patcher now only
+applies what upstream still lacks (Folia-safe `openForward` scheduling,
+thread-safe `forwardSkips`, the `folia-supported` flag, and the
+Paper-26.3-compat redirect for the locked-down `containerSynchronizer`
+field). Builds older than 1.6 are detected and refused with a clear error
+instead of being patched with stale rules.
 
 ### Updating the patcher
 

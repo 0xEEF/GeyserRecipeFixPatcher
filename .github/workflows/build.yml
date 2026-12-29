@@ -1,0 +1,62 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build plugin jar
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      - name: Build with Gradle
+        run: ./gradlew shadowJar
+
+      - name: Verify jar contents
+        run: |
+          JAR=$(find build/libs -maxdepth 1 -name 'GeyserRecipeFixPatcher-*.jar' -not -name '*-plain.jar' -print -quit)
+          test -n "$JAR"
+          echo "Built: $JAR"
+          unzip -l "$JAR" | grep -q 'plugin.yml'
+          unzip -l "$JAR" | grep -q 'config.yml'
+          unzip -l "$JAR" | grep -q 'net/sideways_sky/geyserrecipefixpatcher/GeyserRecipeFixPatcherPlugin.class'
+          # The injected helper classes must be present, as bytes under injected/.
+          unzip -l "$JAR" | grep -q 'injected/net/sideways_sky/geyserrecipefix/FoliaRuntimeSupport.class'
+          unzip -l "$JAR" | grep -q 'injected/net/sideways_sky/geyserrecipefix/events/FoliaAnvilBridge.class'
+          unzip -l "$JAR" | grep -q 'injected/net/sideways_sky/geyserrecipefix/PaperCompat.class'
+          # ...and must NEVER ship as directly loadable classes (see PATCHES.md,
+          # "Build layout note"): anything matching a bare " net/sideways_sky/
+          # geyserrecipefix/" path (i.e. not under injected/) is a leak.
+          if unzip -l "$JAR" | grep -qE ' net/sideways_sky/geyserrecipefix/'; then
+            echo "::error::Jar contains loadable net/sideways_sky/geyserrecipefix classes; they must only exist under injected/."
+            unzip -l "$JAR" | grep -E 'net/sideways_sky/geyserrecipefix/'
+            exit 1
+          fi
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v7
+        with:
+          name: GeyserRecipeFixPatcher
+          path: build/libs/GeyserRecipeFixPatcher-*.jar
+          if-no-files-found: error
